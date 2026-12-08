@@ -1,5 +1,6 @@
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import {
+  createOAuthMetadata,
   getOAuthProtectedResourceMetadataUrl,
   mcpAuthRouter,
 } from "@modelcontextprotocol/sdk/server/auth/router.js";
@@ -11,7 +12,7 @@ import { DraftService } from "./drafts/service.js";
 import { log } from "./log.js";
 import { buildMcpServer } from "./mcp/tools.js";
 import { ConsentPages } from "./oauth/consent.js";
-import { TuttiOAuthProvider } from "./oauth/provider.js";
+import { type MetadataFetcher, TuttiOAuthProvider } from "./oauth/provider.js";
 import type { TuttiGateway } from "./tutti/gateway.js";
 import { previewRouter } from "./web/preview.js";
 
@@ -44,7 +45,7 @@ export function createApp(
   config: Config,
   db: Db,
   tutti: TuttiGateway,
-  opts: { fetch?: typeof fetch } = {},
+  opts: { fetch?: typeof fetch; fetchClientMetadata?: MetadataFetcher } = {},
 ): App {
   const app = express();
   app.disable("x-powered-by");
@@ -53,7 +54,7 @@ export function createApp(
 
   const drafts = new DraftService(db, config, tutti, opts.fetch);
   const consent = new ConsentPages(config);
-  const provider = new TuttiOAuthProvider(db, config, consent);
+  const provider = new TuttiOAuthProvider(db, config, consent, opts.fetchClientMetadata);
   consent.attach(provider);
 
   // ---------------------------------------------------------------- health
@@ -100,6 +101,19 @@ export function createApp(
   // Root variant too; some clients look here before the path-specific one.
   app.get("/.well-known/oauth-protected-resource", (_req, res) => {
     res.json(prm);
+  });
+  // Same metadata the SDK serves, plus CIMD support (claude.ai's default client).
+  const asMetadata = {
+    ...createOAuthMetadata({
+      provider,
+      issuerUrl: config.publicUrl,
+      scopesSupported: ALL_SCOPES,
+      serviceDocumentationUrl: new URL(DOCS),
+    }),
+    client_id_metadata_document_supported: true,
+  };
+  app.get("/.well-known/oauth-authorization-server", (_req, res) => {
+    res.json(asMetadata);
   });
   app.use(
     mcpAuthRouter({

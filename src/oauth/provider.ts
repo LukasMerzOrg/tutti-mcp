@@ -19,6 +19,7 @@ import type { Response } from "express";
 import { ALL_SCOPES, type Config, SCOPES } from "../config.js";
 import { randomId, randomToken, safeEqual, sha256 } from "../crypto.js";
 import type { Db } from "../db.js";
+import { fetchPublic } from "../drafts/images.js";
 import { log } from "../log.js";
 import type { ConsentPages } from "./consent.js";
 
@@ -50,17 +51,82 @@ export function normalizeScopes(scopes: string[] | undefined): string[] {
   return ALL_SCOPES.filter((s) => set.has(s));
 }
 
+/** Fetches a Client ID Metadata Document; injectable for tests. */
+export type MetadataFetcher = (url: string) => Promise<unknown>;
+
+const CIMD_TTL_MS = 24 * 3600 * 1000;
+
+export async function fetchClientMetadata(url: string): Promise<unknown> {
+  const bytes = await fetchPublic(url, 64 * 1024);
+  return JSON.parse(Buffer.from(bytes).toString("utf8"));
+}
+
+/** CIMD client ids are https URLs with a path (draft-ietf-oauth-client-id-metadata-document). */
+export function isMetadataClientId(clientId: string): boolean {
+  try {
+    const u = new URL(clientId);
+    return u.protocol === "https:" && u.pathname !== "/" && !u.hash && !u.username;
+  } catch {
+    return false;
+  }
+}
+
 class ClientsStore implements OAuthRegisteredClientsStore {
+  private readonly cimdCache = new Map<
+    string,
+    { client: OAuthClientInformationFull; at: number }
+  >();
+
   constructor(
     private readonly db: Db,
     private readonly config: Config,
+    private readonly fetchMetadata: MetadataFetcher,
   ) {}
 
-  getClient(clientId: string): OAuthClientInformationFull | undefined {
+  async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
+    if (isMetadataClientId(clientId)) return this.metadataClient(clientId);
     const row = this.db
       .prepare("SELECT info FROM oauth_clients WHERE client_id = ?")
       .get(clientId) as { info: string } | undefined;
     return row ? (JSON.parse(row.info) as OAuthClientInformationFull) : undefined;
+  }
+
+  /** Resolve a CIMD client: fetch its document, check it names itself and uses allowed redirects. */
+  private async metadataClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
+    const cached = this.cimdCache.get(clientId);
+    if (cached && Date.now() - cached.at < CIMD_TTL_MS) return cached.client;
+    let doc: Record<string, unknown>;
+    try {
+      doc = (await this.fetchMetadata(clientId)) as Record<string, unknown>;
+    } catch (err) {
+      log.warn("oauth.cimd_fetch_failed", {
+        client_id: clientId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return undefined;
+    }
+    const uris = Array.isArray(doc?.redirect_uris) ? doc.redirect_uris.map(String) : [];
+    const method = doc?.token_endpoint_auth_method ?? "none";
+    if (
+      doc?.client_id !== clientId ||
+      uris.length === 0 ||
+      !uris.every((u) => redirectAllowed(u, this.config)) ||
+      method !== "none"
+    ) {
+      log.warn("oauth.cimd_rejected", { client_id: clientId });
+      return undefined;
+    }
+    const client: OAuthClientInformationFull = {
+      client_id: clientId,
+      redirect_uris: uris,
+      client_name: typeof doc.client_name === "string" ? doc.client_name.slice(0, 100) : undefined,
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+    };
+    if (this.cimdCache.size > 100) this.cimdCache.clear();
+    this.cimdCache.set(clientId, { client, at: Date.now() });
+    return client;
   }
 
   registerClient(
@@ -108,8 +174,9 @@ export class TuttiOAuthProvider implements OAuthServerProvider {
     private readonly db: Db,
     private readonly config: Config,
     private readonly consent: ConsentPages,
+    fetchMetadata: MetadataFetcher = fetchClientMetadata,
   ) {
-    this.clientsStore = new ClientsStore(db, config);
+    this.clientsStore = new ClientsStore(db, config, fetchMetadata);
   }
 
   private checkResource(resource: URL | string | undefined | null): string {

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  CIMD_ID,
+  CIMD_REDIRECT,
   type FakeTutti,
   type Harness,
   JPEG,
@@ -7,6 +9,7 @@ import {
   oauthLogin,
   PNG,
   payload,
+  pkce,
   startServer,
 } from "./helpers.js";
 
@@ -76,6 +79,57 @@ describe("OAuth", () => {
     const names = (await client.listTools()).tools.map((t) => t.name);
     expect(names).toContain("create_listing_draft");
     expect(names).not.toContain("publish_listing_draft");
+    await client.close();
+  });
+
+  it("accepts claude.ai's Client ID Metadata Document instead of registration", async () => {
+    const as = await (await fetch(`${h.base}/.well-known/oauth-authorization-server`)).json();
+    expect(as.client_id_metadata_document_supported).toBe(true);
+
+    const { verifier, challenge } = pkce();
+    const q = (clientId: string) =>
+      new URLSearchParams({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: CIMD_REDIRECT,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        state: "s1",
+        resource: `${h.base}/mcp`,
+      });
+    // Unknown or unsafe documents are refused before any consent page.
+    expect((await fetch(`${h.base}/authorize?${q("https://claude.ai/missing")}`)).status).toBe(400);
+    expect((await fetch(`${h.base}/authorize?${q("https://claude.ai/evil")}`)).status).toBe(400);
+
+    const page = await (await fetch(`${h.base}/authorize?${q(CIMD_ID)}`)).text();
+    expect(page).toContain("Claude");
+    const requestId = /name="request_id" value="([^"]+)"/.exec(page)?.[1] ?? "";
+    const consent = await fetch(`${h.base}/consent`, {
+      method: "POST",
+      body: new URLSearchParams({
+        request_id: requestId,
+        password: "correct horse",
+        action: "allow",
+        allow_publish: "on",
+      }),
+      redirect: "manual",
+    });
+    const location = new URL(consent.headers.get("location") ?? "");
+    expect(location.origin + location.pathname).toBe(CIMD_REDIRECT);
+    const tok = await fetch(`${h.base}/token`, {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: location.searchParams.get("code") ?? "",
+        code_verifier: verifier,
+        client_id: CIMD_ID,
+        redirect_uri: CIMD_REDIRECT,
+      }),
+    });
+    expect(tok.status).toBe(200);
+    const tokens = await tok.json();
+    const client = await mcpClient(h.base, tokens.access_token);
+    expect((await client.listTools()).tools.map((t) => t.name)).toContain("publish_listing_draft");
     await client.close();
   });
 

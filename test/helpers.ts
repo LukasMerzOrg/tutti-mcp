@@ -104,6 +104,22 @@ export interface Harness {
   close(): Promise<void>;
 }
 
+export const CIMD_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+export const CIMD_REDIRECT = "https://claude.ai/api/mcp/auth_callback";
+/** Fake CIMD documents: the good one, and one that lists a foreign redirect. */
+export const fakeMetadata = async (url: string): Promise<unknown> => {
+  if (url === CIMD_ID)
+    return {
+      client_id: url,
+      client_name: "Claude",
+      redirect_uris: [CIMD_REDIRECT],
+      token_endpoint_auth_method: "none",
+    };
+  if (url === "https://claude.ai/evil")
+    return { client_id: url, redirect_uris: ["https://evil.example/cb"] };
+  throw new Error("404");
+};
+
 export async function startServer(env: Record<string, string> = {}): Promise<Harness> {
   const port = await freePort();
   const dir = mkdtempSync(join(tmpdir(), "tutti-mcp-"));
@@ -118,7 +134,7 @@ export async function startServer(env: Record<string, string> = {}): Promise<Har
   });
   const db = openDb(config.dbPath);
   const tutti = new FakeTutti();
-  const app = createApp(config, db, tutti);
+  const app = createApp(config, db, tutti, { fetchClientMetadata: fakeMetadata });
   const server = app.app.listen(port, "127.0.0.1");
   await new Promise<void>((r) => server.once("listening", () => r()));
   return {

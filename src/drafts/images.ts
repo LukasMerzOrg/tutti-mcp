@@ -72,8 +72,8 @@ async function assertPublicHost(url: URL): Promise<void> {
     throw new ImageError("Image URLs must point to a public host.");
 }
 
-/** Download an image over HTTPS from a public host, following at most 3 redirects. */
-export async function fetchImage(
+/** Download from a public HTTPS host, following at most 3 redirects. */
+export async function fetchPublic(
   rawUrl: string,
   maxBytes: number,
   fetchImpl: typeof fetch = fetch,
@@ -82,7 +82,7 @@ export async function fetchImage(
   try {
     url = new URL(rawUrl);
   } catch {
-    throw new ImageError("Not a valid image URL.");
+    throw new ImageError("Not a valid URL.");
   }
   for (let hop = 0; hop <= 3; hop++) {
     await assertPublicHost(url);
@@ -110,3 +110,5 @@ export async function fetchImage(
   }
   throw new ImageError("Too many redirects.");
 }
+
+export const fetchImage = fetchPublic;
