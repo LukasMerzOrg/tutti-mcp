@@ -54,7 +54,7 @@ tutti authenticates with a session token (`X-Tutti-Auth`, valid about a year). G
 
 ```sh
 git clone https://github.com/LukasMerzOrg/tutti-api && cd tutti-api && npm install
-GEMINI_API_KEY=… TUTTI_USER=you@example.com TUTTI_PASS=… npm run demo:session   # or without GEMINI_API_KEY: type the captcha yourself
+TUTTI_USER=you@example.com TUTTI_PASS=… npm run demo:login   # you type the captcha; demo:session solves it with GEMINI_API_KEY
 jq -r .auth.token .tutti-sessions/default.json
 ```
 
