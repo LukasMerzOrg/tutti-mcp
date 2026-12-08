@@ -233,6 +233,16 @@ describe("draft -> preview -> publish", () => {
     expect(payload(stale).error).toBe("token_mismatch");
     expect(h.tutti.saved).toHaveLength(0);
 
+    // Scripts (Claude's code sandbox) can upload too and get JSON back.
+    const fd2 = new FormData();
+    fd2.append("images", new Blob([PNG], { type: "image/png" }), "chat.png");
+    const scripted = await fetch(fixed.photo_upload_url, {
+      method: "POST",
+      body: fd2,
+      headers: { accept: "application/json" },
+    });
+    expect(await scripted.json()).toMatchObject({ added: 1, images: 3 });
+
     // A forged token fails too.
     const forged = await client.callTool({
       name: "publish_listing_draft",
@@ -243,7 +253,7 @@ describe("draft -> preview -> publish", () => {
     const fresh = payload(
       await client.callTool({ name: "get_listing_draft", arguments: { id: created.id } }),
     );
-    expect(fresh.images).toHaveLength(2);
+    expect(fresh.images).toHaveLength(3);
     const published = payload(
       await client.callTool({
         name: "publish_listing_draft",
@@ -252,13 +262,17 @@ describe("draft -> preview -> publish", () => {
     );
     expect(published.status).toBe("published");
     expect(published.listing_url).toBe("https://www.tutti.ch/de/vi/90000001");
-    expect(h.tutti.uploads.map((u) => u.contentType)).toEqual(["image/png", "image/jpeg"]);
+    expect(h.tutti.uploads.map((u) => u.contentType)).toEqual([
+      "image/png",
+      "image/jpeg",
+      "image/png",
+    ]);
     expect(h.tutti.saved[0]).toMatchObject({
       listingType: "toys",
       subject: "EXIT – Die Akademie der Zauberkünste",
       price: 10,
       postalCode: "8001",
-      images: ["tutti-1.jpg", "tutti-2.jpg"],
+      images: ["tutti-1.jpg", "tutti-2.jpg", "tutti-3.jpg"],
       "field:itemCondition": "new",
       "field:shippingAvailable": "true",
       ricardoCrosspostingEnabled: false,

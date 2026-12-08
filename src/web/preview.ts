@@ -231,13 +231,35 @@ export function previewRouter(svc: DraftService): Router {
       const draft = find(req, res);
       if (!draft) return;
       const key = draft.row.preview_key;
+      // Scripts (curl from Claude's code sandbox) get JSON; browsers get redirected back.
+      const wantsJson = !req.accepts("html");
       try {
         const files = await readFiles(req);
-        if (!files.length) return back(res, key, "err", "Keine Datei ausgewählt.");
-        for (const f of files) svc.addUploadedImage(draft.row.id, f);
+        if (!files.length) {
+          if (wantsJson) {
+            res.status(400).json({ error: "invalid_input", message: 'No file in field "images".' });
+            return;
+          }
+          return back(res, key, "err", "Keine Datei ausgewählt.");
+        }
+        let current = draft;
+        for (const f of files) current = svc.addUploadedImage(draft.row.id, f);
         log.info("draft.images_uploaded", { draft: draft.row.id, count: files.length });
+        if (wantsJson) {
+          res.json({
+            added: files.length,
+            images: current.images.length,
+            next_step: "Call get_listing_draft for a fresh preview and confirm_token.",
+          });
+          return;
+        }
         back(res, key, "ok", `${files.length} Foto(s) hinzugefügt.`);
       } catch (err) {
+        const message = err instanceof DraftError ? err.message : "Upload failed.";
+        if (wantsJson) {
+          res.status(400).json({ error: "invalid_input", message });
+          return;
+        }
         back(res, key, "err", err instanceof DraftError ? err.message : "Upload fehlgeschlagen.");
       }
     },
