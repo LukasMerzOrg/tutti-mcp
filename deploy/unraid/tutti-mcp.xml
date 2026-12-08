@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!--
+  Unraid Docker template for tutti-mcp.
+  Copy to /boot/config/plugins/dockerMan/templates-user/my-tutti-mcp.xml, then
+  Docker → Add Container → Template: tutti-mcp. See docs/unraid.md.
+-->
+<Container version="2">
+  <Name>tutti-mcp</Name>
+  <Repository>ghcr.io/lukasmerzorg/tutti-mcp:latest</Repository>
+  <Registry>https://github.com/LukasMerzOrg/tutti-mcp/pkgs/container/tutti-mcp</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/LukasMerzOrg/tutti-mcp/issues</Support>
+  <Project>https://github.com/LukasMerzOrg/tutti-mcp</Project>
+  <Overview>Remote MCP server for Claude that drafts tutti.ch listings, renders a preview page and publishes only after you confirm. Streamable HTTP with built-in OAuth 2.1. Needs a public HTTPS URL through your reverse proxy or a tunnel.</Overview>
+  <Category>Productivity: Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8080]/healthz</WebUI>
+  <!-- appdata is owned by nobody:users; the image's default user cannot write it. -->
+  <ExtraParams>--user 99:100</ExtraParams>
+  <Config Name="WebUI port" Target="8080" Default="9091" Mode="tcp" Description="HTTP port. Your reverse proxy terminates TLS and forwards here." Type="Port" Display="always" Required="true" Mask="false">9091</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/tutti-mcp" Mode="rw" Description="SQLite database, draft photos, optional tutti-session.json." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/tutti-mcp</Config>
+  <Config Name="Public URL" Target="TUTTI_MCP_PUBLIC_URL" Default="" Mode="" Description="Public HTTPS URL without a trailing slash, e.g. https://tutti.example.com. Must match what you enter in claude.ai." Type="Variable" Display="always" Required="true" Mask="false">https://tutti.example.com</Config>
+  <Config Name="Admin password" Target="TUTTI_MCP_ADMIN_PASSWORD" Default="" Mode="" Description="Password for the OAuth consent page when connecting Claude." Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="tutti session token" Target="TUTTI_TOKEN" Default="" Mode="" Description="Your tutti.ch session token (X-Tutti-Auth, valid about a year). See docs/unraid.md. Alternatively put tutti-session.json in the data folder." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Default postal code" Target="TUTTI_MCP_DEFAULT_POSTAL_CODE" Default="" Mode="" Description="4-digit postal code used when Claude doesn't give one." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Static token" Target="TUTTI_MCP_STATIC_TOKEN" Default="" Mode="" Description="Optional fixed bearer token for Claude Code and scripts (full access incl. publishing). Leave empty for OAuth only." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Max images" Target="TUTTI_MCP_MAX_IMAGES" Default="5" Mode="" Description="Photos per listing (tutti free accounts: 5)." Type="Variable" Display="advanced" Required="false" Mask="false">5</Config>
+</Container>

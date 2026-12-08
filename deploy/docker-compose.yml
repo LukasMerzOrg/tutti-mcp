@@ -1,0 +1,46 @@
+# tutti-mcp behind Caddy with automatic HTTPS.
+#   1. Point a DNS name (e.g. tutti.example.com) at this host; ports 80 and 443 must be reachable.
+#   2. mkdir -p secrets
+#      printf '%s' 'a long admin password' > secrets/admin_password
+#      printf '%s' '<X-Tutti-Auth session token>' > secrets/tutti_token
+#   3. Edit TUTTI_MCP_PUBLIC_URL and the Caddyfile hostname, then: docker compose up -d
+#   4. Add https://tutti.example.com/mcp as a custom connector in claude.ai.
+services:
+  tutti-mcp:
+    image: ghcr.io/lukasmerzorg/tutti-mcp:latest
+    build: ..
+    restart: unless-stopped
+    environment:
+      TUTTI_MCP_PUBLIC_URL: https://tutti.example.com
+      TUTTI_MCP_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+      TUTTI_TOKEN_FILE: /run/secrets/tutti_token
+      TUTTI_MCP_DEFAULT_POSTAL_CODE: "8001"
+    volumes:
+      - tutti-data:/data
+    secrets:
+      - admin_password
+      - tutti_token
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - tutti-mcp
+
+volumes:
+  tutti-data:
+  caddy-data:
+  caddy-config:
+
+secrets:
+  admin_password:
+    file: ./secrets/admin_password
+  tutti_token:
+    file: ./secrets/tutti_token
