@@ -26,6 +26,41 @@ export interface TuttiGateway {
   save(values: ListingFormValues): Promise<string>;
   /** Cheap authenticated call for /readyz. */
   ping(): Promise<void>;
+  /** The category tree (two levels). Works without a tutti account. */
+  categories(): Promise<Category[]>;
+  /** Live listings matching a query, newest first. Works without a tutti account. */
+  search(query: string, opts: SearchOptions): Promise<SearchHits>;
+}
+
+export interface Category {
+  id: string;
+  label: string;
+  children?: Category[];
+}
+
+export interface SearchOptions {
+  category?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  /** Stop after this many listings (pages through results). */
+  limit: number;
+}
+
+export interface SearchHit {
+  id: string;
+  title: string;
+  /** tutti's price text, e.g. "40.-", "1'200.-", "Gratis". */
+  priceText?: string;
+  category?: string;
+  categoryLabel?: string;
+  location?: string;
+  postcode?: string;
+  timestamp?: string;
+}
+
+export interface SearchHits {
+  total: number;
+  hits: SearchHit[];
 }
 
 /** Errors surfaced to tools. `code` is one of a fixed set; backend bodies never leak. */
@@ -80,11 +115,36 @@ export function buildSession(config: Config, db: Db): Session | undefined {
   });
 }
 
+interface RawCategory {
+  categoryID?: string;
+  label?: string;
+  children?: RawCategory[];
+}
+
+function toCategories(nodes: RawCategory[] | undefined): Category[] {
+  return (nodes ?? [])
+    .filter((n) => n.categoryID)
+    .map((n) => {
+      const children = toCategories(n.children);
+      return {
+        id: n.categoryID as string,
+        label: n.label ?? (n.categoryID as string),
+        ...(children.length ? { children } : {}),
+      };
+    });
+}
+
+const CATEGORY_TTL_MS = 24 * 60 * 60 * 1000;
+
 export class TuttiApiGateway implements TuttiGateway {
   private readonly client?: TuttiClient;
+  /** Anonymous client for public reads (search, categories). */
+  private readonly publicClient: TuttiClient;
+  private categoryCache?: { at: number; value: Category[] };
 
   constructor(session: Session | undefined, baseURL?: string) {
     if (session) this.client = new TuttiClient({ session, baseURL });
+    this.publicClient = this.client ?? new TuttiClient({ baseURL });
   }
 
   get configured(): boolean {
@@ -127,6 +187,57 @@ export class TuttiApiGateway implements TuttiGateway {
   async ping(): Promise<void> {
     try {
       await this.need().account.profile();
+    } catch (err) {
+      mapError(err);
+    }
+  }
+
+  async categories(): Promise<Category[]> {
+    if (this.categoryCache && Date.now() - this.categoryCache.at < CATEGORY_TTL_MS)
+      return this.categoryCache.value;
+    try {
+      const raw = (await this.publicClient.categories.tree()) as
+        | RawCategory[]
+        | { categoriesRoot?: RawCategory | RawCategory[] };
+      const root = Array.isArray(raw)
+        ? raw
+        : Array.isArray(raw?.categoriesRoot)
+          ? raw.categoriesRoot
+          : raw?.categoriesRoot?.children;
+      const value = toCategories(root);
+      if (value.length) this.categoryCache = { at: Date.now(), value };
+      return value;
+    } catch (err) {
+      mapError(err);
+    }
+  }
+
+  async search(query: string, opts: SearchOptions): Promise<SearchHits> {
+    try {
+      const builder = this.publicClient.search(query);
+      if (opts.category) builder.category(opts.category);
+      if (opts.minPrice !== undefined || opts.maxPrice !== undefined)
+        builder.price({ min: opts.minPrice, max: opts.maxPrice });
+      let page: Awaited<ReturnType<typeof builder.fetch>> | null = await builder.fetch();
+      const total = page.totalCount;
+      const hits: SearchHit[] = [];
+      for (let pages = 0; page && pages < 5 && hits.length < opts.limit; pages++) {
+        for (const l of page.listings) {
+          if (hits.length >= opts.limit) break;
+          hits.push({
+            id: l.listingID,
+            title: l.title,
+            priceText: l.formattedPrice ?? undefined,
+            category: l.primaryCategory?.categoryID,
+            categoryLabel: l.primaryCategory?.label,
+            location: l.postcodeInformation?.locationName,
+            postcode: l.postcodeInformation?.postcode,
+            timestamp: l.timestamp ?? undefined,
+          });
+        }
+        if (hits.length < opts.limit) page = await page.next();
+      }
+      return { total, hits };
     } catch (err) {
       mapError(err);
     }

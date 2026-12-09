@@ -155,12 +155,18 @@ describe("draft -> preview -> publish", () => {
       "get_listing_form",
       "list_listing_drafts",
       "publish_listing_draft",
+      "research_price",
       "update_listing_draft",
     ]);
 
     // Category list and form.
     const cats = payload(await client.callTool({ name: "get_listing_form", arguments: {} }));
     expect(cats.categories).toContainEqual({ id: "toys", label: "Spielzeug" });
+    expect(cats.categories).toContainEqual({
+      id: "household",
+      label: "Haushalt",
+      subcategories: [{ id: "equipmentTools", label: "Geräte & Utensilien" }],
+    });
     const form = payload(
       await client.callTool({ name: "get_listing_form", arguments: { category: "toys" } }),
     );
@@ -380,6 +386,173 @@ describe("draft -> preview -> publish", () => {
     );
     await client.callTool({ name: "delete_listing_draft", arguments: { id: d.id } });
     expect((await fetch(d.preview_url)).status).toBe(404);
+    await client.close();
+  });
+});
+
+describe("price research", () => {
+  it("parses tutti prices, computes stats and skips own listings", async () => {
+    const client = await mcpClient(h.base, "static-test-token");
+    const d = payload(
+      await client.callTool({
+        name: "create_listing_draft",
+        arguments: { category: "books", title: "Buch", description: "Text da", price: 3 },
+      }),
+    );
+    const pub = payload(
+      await client.callTool({
+        name: "publish_listing_draft",
+        arguments: { id: d.id, confirm_token: d.confirm_token },
+      }),
+    );
+    expect(pub.status).toBe("published");
+    const r = payload(
+      await client.callTool({ name: "research_price", arguments: { query: "bottleplus" } }),
+    );
+    expect(r.examined).toBe(5);
+    expect(r.listings.map((l: { title: string }) => l.title)).not.toContain("own");
+    expect(r.stats_chf).toEqual({
+      priced: 3,
+      free: 1,
+      without_price: 1,
+      min: 40,
+      p25: 50,
+      median: 60,
+      p75: 630,
+      max: 1200,
+    });
+    expect(r.listings[0]).toEqual({
+      title: "bottleplus wie neu",
+      price: 40,
+      price_text: "40.-",
+      category: "Geräte & Utensilien",
+      location: "8640 Rapperswil SG",
+      listed_at: "2026-12-07",
+      url: "https://www.tutti.ch/de/vi/1",
+    });
+    await client.close();
+  });
+});
+
+describe("publishing from the preview page", () => {
+  async function validDraft() {
+    const client = await mcpClient(h.base, "static-test-token");
+    const d = payload(
+      await client.callTool({
+        name: "create_listing_draft",
+        arguments: {
+          category: "toys",
+          title: "Puzzle",
+          description: "Vollständig.",
+          price: 15,
+          condition: "used",
+        },
+      }),
+    );
+    return { client, d };
+  }
+  const tokenOf = (html: string) => html.match(/name="confirm_token" value="([^"]+)"/)?.[1];
+  const post = (url: string, form: Record<string, string>, cookie?: string) =>
+    fetch(url, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        ...(cookie ? { cookie } : {}),
+      },
+      body: new URLSearchParams(form),
+    });
+
+  it("needs the admin password once, then remembers the device", async () => {
+    const { client, d } = await validDraft();
+    const html = await (await fetch(d.preview_url)).text();
+    expect(html).toContain("Jetzt auf tutti.ch veröffentlichen");
+    expect(html).toContain('name="password"');
+    const token = tokenOf(html) as string;
+
+    const wrong = await post(`${d.preview_url}/publish`, { confirm_token: token, password: "x" });
+    expect(wrong.status).toBe(303);
+    expect(decodeURIComponent(wrong.headers.get("location") ?? "")).toContain("Falsches Passwort");
+    expect(wrong.headers.get("set-cookie")).toBeNull();
+    expect(h.tutti.saved).toHaveLength(0);
+
+    const good = await post(`${d.preview_url}/publish`, {
+      confirm_token: token,
+      password: "correct horse",
+    });
+    expect(good.status).toBe(303);
+    expect(decodeURIComponent(good.headers.get("location") ?? "")).toContain("Veröffentlicht");
+    const setCookie = good.headers.get("set-cookie") ?? "";
+    expect(setCookie).toMatch(/HttpOnly/);
+    expect(setCookie).toMatch(/SameSite=Strict/);
+    expect(h.tutti.saved).toHaveLength(1);
+    const cookie = setCookie.split(";")[0] as string;
+
+    // Already published: no second publish.
+    const again = await post(`${d.preview_url}/publish`, { confirm_token: token }, cookie);
+    expect(decodeURIComponent(again.headers.get("location") ?? "")).toContain("bereits");
+    expect(h.tutti.saved).toHaveLength(1);
+
+    // Second draft: the remembered device needs no password.
+    const second = payload(
+      await client.callTool({
+        name: "create_listing_draft",
+        arguments: {
+          category: "toys",
+          title: "Lego",
+          description: "Komplett.",
+          price: 30,
+          condition: "used",
+        },
+      }),
+    );
+    const page2 = await (await fetch(second.preview_url, { headers: { cookie } })).text();
+    expect(page2).not.toContain('name="password"');
+    expect(page2).toContain("Gerät abmelden");
+    const t2 = tokenOf(page2) as string;
+
+    // The draft changes after the page loaded: nothing is published.
+    await client.callTool({
+      name: "update_listing_draft",
+      arguments: { id: second.id, price: 25 },
+    });
+    const stale = await post(`${second.preview_url}/publish`, { confirm_token: t2 }, cookie);
+    expect(decodeURIComponent(stale.headers.get("location") ?? "")).toContain("geändert");
+    expect(h.tutti.saved).toHaveLength(1);
+
+    const fresh = tokenOf(await (await fetch(second.preview_url, { headers: { cookie } })).text());
+    const ok = await post(
+      `${second.preview_url}/publish`,
+      { confirm_token: fresh as string },
+      cookie,
+    );
+    expect(decodeURIComponent(ok.headers.get("location") ?? "")).toContain("Veröffentlicht");
+    expect(h.tutti.saved).toHaveLength(2);
+
+    // A forged cookie is not trusted.
+    const third = (await validDraft()).d;
+    const t3 = tokenOf(await (await fetch(third.preview_url)).text()) as string;
+    const forged = await post(
+      `${third.preview_url}/publish`,
+      { confirm_token: t3 },
+      `tutti_mcp_device=${Date.now() + 1e9}.AAAA`,
+    );
+    expect(decodeURIComponent(forged.headers.get("location") ?? "")).toContain("Falsches Passwort");
+    expect(h.tutti.saved).toHaveLength(2);
+    await client.close();
+  });
+
+  it("offers no publish button while the draft is invalid", async () => {
+    const client = await mcpClient(h.base, "static-test-token");
+    const d = payload(
+      await client.callTool({
+        name: "create_listing_draft",
+        arguments: { category: "toys", title: "Puzzle", description: "Text da", price: 5 },
+      }),
+    );
+    const html = await (await fetch(d.preview_url)).text();
+    expect(html).not.toContain("confirm_token");
+    expect(html).toContain("Erst möglich");
     await client.close();
   });
 });

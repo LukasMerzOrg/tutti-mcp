@@ -5,9 +5,12 @@ import { hmac, randomId, randomToken, safeEqual, sha256 } from "../crypto.js";
 import { audit, type Db, getSetting, setSetting } from "../db.js";
 import { log } from "../log.js";
 import {
+  type Category,
   GatewayError,
   type ListingFormField,
   type ListingFormValues,
+  type SearchHits,
+  type SearchOptions,
   type TuttiGateway,
 } from "../tutti/gateway.js";
 import {
@@ -384,6 +387,33 @@ export class DraftService {
         ...(category ? { listingType: category } : {}),
         ...(postalCode ? { postalCode } : {}),
       });
+    } catch (err) {
+      throw asDraftError(err);
+    }
+  }
+
+  /** tutti's category tree (cached by the gateway). */
+  async categories(): Promise<Category[]> {
+    try {
+      return await this.tutti.categories();
+    } catch (err) {
+      throw asDraftError(err);
+    }
+  }
+
+  /** Live tutti listings for price research. Skips listings published from this server. */
+  async search(query: string, opts: SearchOptions): Promise<SearchHits> {
+    try {
+      const own = new Set(
+        (
+          this.db.prepare("SELECT listing_id FROM drafts WHERE listing_id IS NOT NULL").all() as {
+            listing_id: string;
+          }[]
+        ).map((r) => r.listing_id),
+      );
+      const res = await this.tutti.search(query, { ...opts, limit: opts.limit + own.size });
+      const hits = res.hits.filter((h) => !own.has(h.id)).slice(0, opts.limit);
+      return { total: res.total, hits };
     } catch (err) {
       throw asDraftError(err);
     }

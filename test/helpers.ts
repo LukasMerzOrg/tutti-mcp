@@ -9,7 +9,15 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { type Config, loadConfig } from "../src/config.js";
 import { openDb } from "../src/db.js";
 import { type App, createApp } from "../src/server.js";
-import type { ListingFormField, ListingFormValues, TuttiGateway } from "../src/tutti/gateway.js";
+import type {
+  Category,
+  ListingFormField,
+  ListingFormValues,
+  SearchHit,
+  SearchHits,
+  SearchOptions,
+  TuttiGateway,
+} from "../src/tutti/gateway.js";
 
 process.env.TUTTI_MCP_QUIET = "1";
 
@@ -76,6 +84,38 @@ export class FakeTutti implements TuttiGateway {
   async uploadImage(data: Uint8Array, filename: string, contentType: string): Promise<string> {
     this.uploads.push({ filename, contentType, size: data.length });
     return `tutti-${this.uploads.length}.jpg`;
+  }
+
+  async categories(): Promise<Category[]> {
+    return [
+      { id: "toys", label: "Spielzeug" },
+      {
+        id: "household",
+        label: "Haushalt",
+        children: [{ id: "equipmentTools", label: "Geräte & Utensilien" }],
+      },
+    ];
+  }
+
+  async search(query: string, opts: SearchOptions): Promise<SearchHits> {
+    const all: SearchHit[] = [
+      {
+        id: "1",
+        title: `${query} wie neu`,
+        priceText: "40.-",
+        category: "equipmentTools",
+        categoryLabel: "Geräte & Utensilien",
+        postcode: "8640",
+        location: "Rapperswil SG",
+        timestamp: "2026-12-07T21:12:32+01:00",
+      },
+      { id: "2", title: `${query} gross`, priceText: "1'200.-" },
+      { id: "3", title: `${query} Zylinder`, priceText: "Gratis" },
+      { id: "4", title: `${query} Set`, priceText: "60.-" },
+      { id: "5", title: `${query} Tausch`, priceText: "Auf Anfrage" },
+      ...this.saved.map((_, i) => ({ id: String(90000001 + i), title: "own", priceText: "999.-" })),
+    ];
+    return { total: all.length, hits: all.slice(0, opts.limit) };
   }
 
   async save(values: ListingFormValues): Promise<string> {

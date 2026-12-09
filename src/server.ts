@@ -132,7 +132,13 @@ export function createApp(
   app.use(consent.router());
 
   // ---------------------------------------------------------------- preview pages
-  app.use(previewRouter(drafts));
+  app.use(
+    previewRouter(drafts, {
+      adminPassword: config.adminPassword,
+      throttle: consent.throttle,
+      secureCookie: config.publicUrl.protocol === "https:",
+    }),
+  );
 
   // ---------------------------------------------------------------- MCP
   const origins = new Set(

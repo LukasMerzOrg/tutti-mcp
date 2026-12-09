@@ -1,7 +1,57 @@
 import express, { type Request, type Response, type Router } from "express";
+import { hmac, safeEqual } from "../crypto.js";
 import { type Draft, DraftError, type DraftService, listingUrl } from "../drafts/service.js";
 import { log } from "../log.js";
+import type { LoginThrottle } from "../oauth/consent.js";
 import { e, errorPage, page } from "./html.js";
+
+/** Publishing from the preview page needs the admin password (the link alone is not enough). */
+export interface PreviewPublish {
+  adminPassword?: string;
+  throttle: LoginThrottle;
+  /** Mark the device cookie Secure (public URL is https). */
+  secureCookie?: boolean;
+}
+
+const COOKIE = "tutti_mcp_device";
+const COOKIE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * "This device knows the admin password": `<expiry>.<hmac>`, keyed by the admin password,
+ * so changing the password signs every device out.
+ */
+function deviceSig(password: string, exp: number): string {
+  return hmac(Buffer.from(password), `tutti-mcp preview device|${exp}`).toString("base64url");
+}
+
+function readCookie(req: Request, name: string): string | undefined {
+  for (const part of String(req.headers.cookie ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return undefined;
+}
+
+function trustedDevice(req: Request, pub: PreviewPublish): boolean {
+  const value = readCookie(req, COOKIE);
+  if (!value || !pub.adminPassword) return false;
+  const [exp, sig] = value.split(".");
+  if (!exp || !sig || Number(exp) < Date.now()) return false;
+  return safeEqual(sig, deviceSig(pub.adminPassword, Number(exp)));
+}
+
+function cookieAttrs(pub: PreviewPublish, maxAgeSec: number): string {
+  return `Path=/p; Max-Age=${maxAgeSec}; HttpOnly; SameSite=Strict${pub.secureCookie ? "; Secure" : ""}`;
+}
+
+function rememberDevice(res: Response, pub: PreviewPublish): void {
+  if (!pub.adminPassword) return;
+  const exp = Date.now() + COOKIE_TTL_MS;
+  res.append(
+    "Set-Cookie",
+    `${COOKIE}=${exp}.${deviceSig(pub.adminPassword, exp)}; ${cookieAttrs(pub, COOKIE_TTL_MS / 1000)}`,
+  );
+}
 
 const CONDITION_FALLBACK: Record<string, string> = {
   new: "Neu",
@@ -56,10 +106,50 @@ table.details td:first-child { color:var(--muted); width:45%; }
 .photos { display:flex; gap:12px; flex-wrap:wrap; }
 .photos figure { margin:0; width:120px; }
 .photos img { width:120px; height:90px; object-fit:cover; border-radius:8px; display:block; }
+.publish input[type=password] { margin-bottom:12px; }
+.publish button { width:100%; }
 .photos figcaption { white-space:nowrap; gap:4px; display:flex; justify-content:space-between; align-items:center; font-size:.8rem; color:var(--muted); margin-top:4px; }
 `;
 
-function render(draft: Draft, svc: DraftService, notice?: string, problem?: string): string {
+function publishCard(
+  draft: Draft,
+  svc: DraftService,
+  pub: PreviewPublish,
+  trusted: boolean,
+): string {
+  const v = draft.validation;
+  if (draft.row.status !== "draft") return "";
+  if (!pub.adminPassword || !svc.tuttiConfigured) return "";
+  if (!v?.ok || v.skipped)
+    return `<div class="card publish"><h2>Veröffentlichen</h2><p class="muted">Erst möglich, wenn tutti den Entwurf ohne Fehler geprüft hat.</p></div>`;
+  const { token } = svc.issueConfirmToken(draft);
+  return `<div class="card publish"><h2>Veröffentlichen</h2>
+  <form method="post" action="/p/${e(draft.row.preview_key)}/publish">
+    <input type="hidden" name="confirm_token" value="${e(token)}">
+    ${
+      trusted
+        ? ""
+        : `<label for="pw">Admin-Passwort</label>
+    <input id="pw" type="password" name="password" autocomplete="current-password" required>`
+    }
+    <button type="submit">Jetzt auf tutti.ch veröffentlichen</button>
+  </form>
+  ${
+    trusted
+      ? `<form method="post" action="/p/${e(draft.row.preview_key)}/forget"><p class="muted">Dieses Gerät ist angemeldet. <button class="small secondary" type="submit">Gerät abmelden</button></p></form>`
+      : `<p class="muted">Danach merkt sich dieses Gerät das Passwort für 30 Tage.</p>`
+  }
+  <p class="muted">Das Inserat geht sofort öffentlich online, genau so wie hier gezeigt. Wurde der Entwurf seit dem Laden dieser Seite geändert, wird nichts veröffentlicht.</p></div>`;
+}
+
+function render(
+  draft: Draft,
+  svc: DraftService,
+  pub: PreviewPublish,
+  trusted: boolean,
+  notice?: string,
+  problem?: string,
+): string {
   const { data, row, images } = draft;
   const v = draft.validation;
   const base = `/p/${row.preview_key}`;
@@ -89,7 +179,7 @@ function render(draft: Draft, svc: DraftService, notice?: string, problem?: stri
     ? `<div class="banner done">Veröffentlicht auf tutti.ch am ${e(formatDate(row.published_at ?? row.updated_at))}
          <small><a href="${e(listingUrl(row.listing_id as string))}" rel="noreferrer">Inserat auf tutti.ch öffnen →</a></small></div>`
     : `<div class="banner draft">Vorschau – dieses Inserat ist noch nicht veröffentlicht
-         <small>Entwurf ${e(row.id)} · Version ${row.revision}${row.status === "publishing" ? " · wird gerade veröffentlicht…" : ""}. Es geht erst online, wenn du es Claude ausdrücklich bestätigst.</small></div>`;
+         <small>Entwurf ${e(row.id)} · Version ${row.revision}${row.status === "publishing" ? " · wird gerade veröffentlicht…" : ""}. Es geht erst online, wenn du es bestätigst: hier unten oder im Chat mit Claude.</small></div>`;
 
   const main = images[0]
     ? `<img id="main" src="${base}/img/${images[0].position}" alt="Foto 1">`
@@ -119,7 +209,6 @@ function render(draft: Draft, svc: DraftService, notice?: string, problem?: stri
   const max = svc.maxImages;
   const photos = editable
     ? `<div class="card"><h2>Fotos (${images.length}/${max})</h2>
-  ${notice ? `<p class="check ok">${e(notice)}</p>` : ""}${problem ? `<p class="err">${e(problem)}</p>` : ""}
   <div class="photos">${images
     .map(
       (
@@ -139,7 +228,9 @@ function render(draft: Draft, svc: DraftService, notice?: string, problem?: stri
   <p class="muted">Nach dem Ändern der Fotos sag Claude, dass es den Entwurf neu laden soll: die vorherige Bestätigung gilt dann nicht mehr.</p></div>`
     : "";
 
-  return `${banner}
+  const flash = `${notice ? `<p class="check ok" style="margin-bottom:16px">${e(notice)}</p>` : ""}${problem ? `<p class="err">${e(problem)}</p>` : ""}`;
+
+  return `${banner}${flash}
 <div class="grid">
   <div>
     <div class="gallery"><div class="main">${main}</div>${thumbs}</div>
@@ -158,6 +249,7 @@ function render(draft: Draft, svc: DraftService, notice?: string, problem?: stri
     </div>
     ${details.length ? `<div class="card"><h2>Details</h2><table class="details">${details.map(([k, val]) => `<tr><td>${e(k)}</td><td>${e(val)}</td></tr>`).join("")}</table></div>` : ""}
     <div class="card"><h2>Prüfung</h2>${check}</div>
+    ${publishCard(draft, svc, pub, trusted)}
   </div>
 </div>
 ${photos}`;
@@ -182,7 +274,7 @@ async function readFiles(req: Request): Promise<Uint8Array[]> {
 }
 
 /** The public, unlisted preview page: `/p/<preview_key>`. The key is the only credential. */
-export function previewRouter(svc: DraftService): Router {
+export function previewRouter(svc: DraftService, pub: PreviewPublish): Router {
   const r = express.Router();
 
   const find = (req: Request, res: Response): Draft | undefined => {
@@ -198,7 +290,14 @@ export function previewRouter(svc: DraftService): Router {
     const problem = typeof req.query.err === "string" ? req.query.err : undefined;
     page(res, {
       title: `Vorschau: ${draft.data.title}`,
-      body: render(draft, svc, notice?.slice(0, 200), problem?.slice(0, 200)),
+      body: render(
+        draft,
+        svc,
+        pub,
+        trustedDevice(req, pub),
+        notice?.slice(0, 200),
+        problem?.slice(0, 200),
+      ),
       css: CSS,
     });
   });
@@ -274,6 +373,52 @@ export function previewRouter(svc: DraftService): Router {
     } catch (err) {
       back(res, draft.row.preview_key, "err", err instanceof DraftError ? err.message : "Fehler.");
     }
+  });
+
+  r.post(
+    "/p/:key/publish",
+    express.urlencoded({ extended: false, limit: "8kb" }),
+    async (req, res) => {
+      const draft = find(req, res);
+      if (!draft) return;
+      const key = draft.row.preview_key;
+      const body = (req.body ?? {}) as Record<string, string | undefined>;
+      const ip = req.ip ?? "unknown";
+      if (!trustedDevice(req, pub)) {
+        if (pub.throttle.blocked(ip))
+          return back(res, key, "err", "Zu viele Fehlversuche. Versuch es in 15 Minuten wieder.");
+        if (!pub.adminPassword || !safeEqual(body.password ?? "", pub.adminPassword)) {
+          pub.throttle.fail(ip);
+          log.warn("preview.publish_denied", { draft: draft.row.id, ip });
+          return back(res, key, "err", "Falsches Passwort. Nichts wurde veröffentlicht.");
+        }
+        pub.throttle.succeed(ip);
+        rememberDevice(res, pub);
+      }
+      try {
+        const done = await svc.publish(draft.row.id, body.confirm_token ?? "", "preview-page");
+        log.info("preview.published", { draft: draft.row.id, listing: done.row.listing_id });
+        back(res, key, "ok", "Veröffentlicht. Das Inserat ist jetzt auf tutti.ch online.");
+      } catch (err) {
+        const de = err instanceof DraftError ? err : undefined;
+        const msg =
+          de?.code === "token_mismatch"
+            ? "Der Entwurf wurde seit dem Laden der Seite geändert. Prüf die Vorschau und versuch es nochmals."
+            : de?.code === "validation_failed"
+              ? "tutti hat den Entwurf abgelehnt. Nichts wurde veröffentlicht."
+              : de?.code === "invalid_state"
+                ? "Dieser Entwurf ist bereits veröffentlicht oder wird gerade veröffentlicht."
+                : "Veröffentlichen fehlgeschlagen. Nichts wurde veröffentlicht.";
+        back(res, key, "err", msg);
+      }
+    },
+  );
+
+  r.post("/p/:key/forget", (req, res) => {
+    const draft = find(req, res);
+    if (!draft) return;
+    res.append("Set-Cookie", `${COOKIE}=; ${cookieAttrs(pub, 0)}`);
+    back(res, draft.row.preview_key, "ok", "Dieses Gerät ist abgemeldet.");
   });
 
   // Upload too large etc.

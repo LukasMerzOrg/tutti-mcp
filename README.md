@@ -11,6 +11,8 @@ Nothing goes live by accident:
 2. **Preview.** Every draft has an unlisted preview page that renders it like a listing: photos, price, category, condition, description, and tutti's validation result. You can add or remove photos there from your phone.
 3. **Confirm.** Only after you tell Claude to publish does it call `publish_listing_draft` with the `confirm_token` from the draft it showed you. The token is bound to the exact content. If the draft or its photos changed since, publishing fails and Claude has to show you the new version.
 
+   Or publish straight from the preview page: once tutti has validated the draft, it shows a **Jetzt auf tutti.ch veröffentlichen** button. The first time on a device it asks for the admin password (the link alone is not enough), then remembers the device for 30 days with a signed, HttpOnly, SameSite=Strict cookie. Changing `TUTTI_MCP_ADMIN_PASSWORD` signs every device out; "Gerät abmelden" signs out one. The button publishes exactly the version on screen: if the draft changed after the page loaded, nothing goes live.
+
 It runs as one container behind your reverse proxy and is its own OAuth 2.1 authorization server, so it plugs into claude.ai as a custom connector. Your tutti session token stays on your server.
 
 > Not affiliated with tutti.ch. tutti-api uses tutti's private app API; respect tutti's terms of service.
@@ -19,7 +21,8 @@ It runs as one container behind your reverse proxy and is its own OAuth 2.1 auth
 
 | Tool                    | Access                   | Purpose                                                                                         |
 | ----------------------- | ------------------------ | ----------------------------------------------------------------------------------------------- |
-| `get_listing_form`      | read-only                | Category ids, or the fields of one category: required category fields and allowed option values |
+| `get_listing_form`      | read-only                | The category tree, or the fields of one category: required category fields and allowed option values |
+| `research_price`        | read-only                | Search live tutti listings for comparable items: listings plus min/p25/median/p75/max asking prices |
 | `create_listing_draft`  | draft                    | Save and validate a draft; returns `preview_url`, validation, and a `confirm_token` when valid  |
 | `update_listing_draft`  | draft                    | Change fields, add/remove/reorder photos; returns a fresh preview and token                     |
 | `get_listing_draft`     | read-only                | Re-validate and issue a fresh `confirm_token` (e.g. after photo changes on the preview page)    |
@@ -106,7 +109,7 @@ npm test             # OAuth flow, all tools, preview page, publish safety (fake
 npm run check        # Biome
 ```
 
-The code: `src/oauth/` (provider + consent page), `src/drafts/` (draft store, validation, confirm tokens, publish), `src/web/preview.ts` (preview page), `src/mcp/tools.ts` (tools), `src/tutti/gateway.ts` (the only place that talks to tutti).
+The code: `src/oauth/` (provider + consent page), `src/drafts/` (draft store, validation, confirm tokens, publish), `src/web/preview.ts` (preview page), `src/mcp/tools.ts` (tools), `src/research/price.ts` (price parsing and stats), `src/tutti/gateway.ts` (the only place that talks to tutti).
 
 tutti-api is pinned to a commit of [LukasMerzOrg/tutti-api](https://github.com/LukasMerzOrg/tutti-api) that adds listing creation; once that is on `main` or npm, point `package.json` there.
 
