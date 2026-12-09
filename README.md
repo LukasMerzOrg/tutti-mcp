@@ -19,16 +19,16 @@ It runs as one container behind your reverse proxy and is its own OAuth 2.1 auth
 
 ## Tools
 
-| Tool                    | Access                   | Purpose                                                                                         |
-| ----------------------- | ------------------------ | ----------------------------------------------------------------------------------------------- |
+| Tool                    | Access                   | Purpose                                                                                              |
+| ----------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------- |
 | `get_listing_form`      | read-only                | The category tree, or the fields of one category: required category fields and allowed option values |
-| `research_price`        | read-only                | Search live tutti listings for comparable items: listings plus min/p25/median/p75/max asking prices |
-| `create_listing_draft`  | draft                    | Save and validate a draft; returns `preview_url`, validation, and a `confirm_token` when valid  |
-| `update_listing_draft`  | draft                    | Change fields, add/remove/reorder photos; returns a fresh preview and token                     |
-| `get_listing_draft`     | read-only                | Re-validate and issue a fresh `confirm_token` (e.g. after photo changes on the preview page)    |
-| `list_listing_drafts`   | read-only                | Recent drafts and published listings                                                            |
-| `delete_listing_draft`  | draft, destructive       | Delete a draft and its photos (does not touch live listings)                                    |
-| `publish_listing_draft` | **publish**, destructive | Re-validate, upload the photos to tutti, save. Goes live immediately                            |
+| `research_price`        | read-only                | Search live tutti listings for comparable items: listings plus min/p25/median/p75/max asking prices  |
+| `create_listing_draft`  | draft                    | Save and validate a draft; returns `preview_url`, validation, and a `confirm_token` when valid       |
+| `update_listing_draft`  | draft                    | Change fields, add/remove/reorder photos; returns a fresh preview and token                          |
+| `get_listing_draft`     | read-only                | Re-validate and issue a fresh `confirm_token` (e.g. after photo changes on the preview page)         |
+| `list_listing_drafts`   | read-only                | Recent drafts and published listings                                                                 |
+| `delete_listing_draft`  | draft, destructive       | Delete a draft and its photos (does not touch live listings)                                         |
+| `publish_listing_draft` | **publish**, destructive | Re-validate, upload the photos to tutti, save. Goes live immediately                                 |
 
 Photos can be passed as HTTPS URLs (public hosts only) or base64 data, or uploaded on the preview page. JPEG, PNG and WebP, up to 5 per listing and 10 MB each by default. They stay on your server until publishing.
 
